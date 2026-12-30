@@ -1,0 +1,5 @@
+#!/bin/sh
+# Wrapper: builds the CLI (cached) and runs it from the repo root.
+cd "$(dirname "$0")" || exit 1
+go build -o bin/aoc ./cmd/aoc || exit 1
+exec bin/aoc "$@"
