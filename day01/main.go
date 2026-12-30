@@ -10,7 +10,7 @@ import (
 	"strings"
 )
 
-func part1(in string) any {
+func solve(in string, cmp func(a, b int) int, amountToMultiply int) int {
 	counts := make(map[int]int)
 	for _, line := range strings.Split(in, "\n") {
 		num, _ := strconv.Atoi(line)
@@ -18,9 +18,8 @@ func part1(in string) any {
 	}
 
 	keys := slices.Collect(maps.Keys(counts))
-	slices.SortFunc(keys, func(a, b int) int { return counts[b] - counts[a] })
+	slices.SortFunc(keys, func(a, b int) int { return cmp(counts[a], counts[b]) })
 
-	amountToMultiply := 3
 	total := 1
 	for i := range amountToMultiply {
 		total *= keys[i]
@@ -28,8 +27,12 @@ func part1(in string) any {
 	return total
 }
 
+func part1(in string) any {
+	return solve(in, func(a, b int) int { return b - a }, 3)
+}
+
 func part2(in string) any {
-	return nil
+	return solve(in, func(a, b int) int { return a - b }, 3)
 }
 
 // usage: dayNN [-p 1|2] [input file]. Answers go to stdout as "partN: X";
