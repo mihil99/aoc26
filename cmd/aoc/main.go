@@ -199,6 +199,9 @@ func saveExamples(d int) error {
 		} else {
 			first = ex
 		}
+		if exists(dayFile(d, name)) {
+			continue // never clobber an example you may have fixed by hand
+		}
 		if err := os.WriteFile(dayFile(d, name), []byte(ex), 0o644); err != nil {
 			return err
 		}
