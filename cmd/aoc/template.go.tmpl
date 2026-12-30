@@ -1,7 +1,10 @@
 package main
 
 import (
-	. "aoc26/lib"
+	"flag"
+	"fmt"
+	"os"
+	"strings"
 )
 
 func part1(in string) any {
@@ -12,4 +15,25 @@ func part2(in string) any {
 	return nil
 }
 
-func main() { Run(part1, part2) }
+// usage: dayNN [-p 1|2] [input file]. Answers go to stdout as "partN: X";
+// a part returning nil is skipped. Print debug output to stderr.
+func main() {
+	p := flag.Int("p", 0, "only run this part")
+	flag.Parse()
+	path := flag.Arg(0)
+	if path == "" {
+		path = "input.txt"
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		panic(err)
+	}
+	in := strings.TrimRight(string(raw), "\n")
+	for i, f := range []func(string) any{part1, part2} {
+		if *p == 0 || *p == i+1 {
+			if r := f(in); r != nil {
+				fmt.Printf("part%d: %v\n", i+1, r)
+			}
+		}
+	}
+}
