@@ -2,7 +2,9 @@
 package main
 
 import (
+	"context"
 	_ "embed"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -80,9 +82,9 @@ func main() {
 	case "get", "g":
 		err = cmdGet(day(true), true)
 	case "run", "r":
-		err = runSolution(day(false), example, part, false)
+		err = runSolution(context.Background(), day(false), example, part, false)
 	case "ex", "e":
-		err = runExample(day(false))
+		err = runExample(context.Background(), day(false))
 	case "watch", "w":
 		err = cmdWatch(day(false))
 	case "s1", "s2":
@@ -260,11 +262,10 @@ func openURL(u string) {
 
 // ---------- run ----------
 
-// runSolution runs dayNN on its input (or example). With capture it returns nothing
-// but stores output in lastOut so submit can parse it.
+// lastOut holds the stdout of the last captured run, so submit can parse it.
 var lastOut string
 
-func runSolution(d int, example bool, part int, capture bool) error {
+func runSolution(ctx context.Context, d int, example bool, part int, capture bool) error {
 	input := "input.txt"
 	if example {
 		input = "example.txt"
@@ -272,24 +273,38 @@ func runSolution(d int, example bool, part int, capture bool) error {
 			input = "example2.txt"
 		}
 	}
-	return runOn(d, input, part, capture)
+	return runOn(ctx, d, input, part, capture)
 }
 
-func runOn(d int, input string, part int, capture bool) error {
+func binPath(d int) string { return filepath.Join("bin", dayDir(d)) }
+
+// build compiles dayNN to bin/dayNN. Running the binary directly (not go run)
+// means killing it really stops it.
+func build(ctx context.Context, d int) error {
 	if !exists(dayDir(d)) {
 		return fmt.Errorf("%s does not exist, run: aoc get %d", dayDir(d), d)
 	}
-	args := []string{"run", "./" + dayDir(d)}
+	c := exec.CommandContext(ctx, "go", "build", "-o", binPath(d), "./"+dayDir(d))
+	c.Stdout, c.Stderr = os.Stderr, os.Stderr
+	return c.Run()
+}
+
+func runOn(ctx context.Context, d int, input string, part int, capture bool) error {
+	if err := build(ctx, d); err != nil {
+		return err
+	}
+	b, err := os.ReadFile(dayFile(d, input))
+	if err != nil {
+		return fmt.Errorf("%s missing", dayFile(d, input))
+	}
+	fmt.Fprintln(os.Stderr, dim(fmt.Sprintf("%s, %d lines", input, strings.Count(strings.TrimRight(string(b), "\n"), "\n")+1)))
+
+	var args []string
 	if part != 0 {
 		args = append(args, "-p", strconv.Itoa(part))
 	}
 	args = append(args, dayFile(d, input))
-	if b, err := os.ReadFile(dayFile(d, input)); err == nil {
-		fmt.Fprintln(os.Stderr, dim(fmt.Sprintf("%s, %d lines", input, strings.Count(strings.TrimRight(string(b), "\n"), "\n")+1)))
-	} else {
-		return fmt.Errorf("%s missing", dayFile(d, input))
-	}
-	c := exec.Command("go", args...)
+	c := exec.CommandContext(ctx, binPath(d), args...)
 	c.Stderr = os.Stderr
 	if capture {
 		out, err := c.Output()
@@ -301,19 +316,33 @@ func runOn(d int, input string, part int, capture bool) error {
 	return c.Run()
 }
 
-func runExample(d int) error {
+const exampleTimeout = 5 * time.Second
+
+func runExample(ctx context.Context, d int) error {
 	fmt.Println(cyan("── example ──"))
+	ctx, cancel := context.WithTimeout(ctx, exampleTimeout)
+	defer cancel()
+	var err error
 	if exists(dayFile(d, "example2.txt")) {
-		if err := runOn(d, "example.txt", 1, false); err != nil {
-			return err
+		if err = runOn(ctx, d, "example.txt", 1, false); err == nil {
+			err = runOn(ctx, d, "example2.txt", 2, false)
 		}
-		return runOn(d, "example2.txt", 2, false)
+	} else {
+		err = runOn(ctx, d, "example.txt", 0, false)
 	}
-	return runOn(d, "example.txt", 0, false)
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return fmt.Errorf("example took over %s: infinite loop, or a wrong example.txt?", exampleTimeout)
+	}
+	return err
 }
 
+// cmdWatch reruns example + input whenever a file in dayNN/ changes.
+// A save while a run is still going kills that run and starts over.
 func cmdWatch(d int) error {
 	var last time.Time
+	cancel := context.CancelFunc(func() {})
+	done := make(chan struct{})
+	close(done)
 	for {
 		newest := time.Time{}
 		entries, _ := os.ReadDir(dayDir(d))
@@ -324,17 +353,37 @@ func cmdWatch(d int) error {
 		}
 		if newest.After(last) {
 			last = newest
-			fmt.Print("\033[H\033[2J")
-			fmt.Printf("%s  %s\n", cyan(fmt.Sprintf("day %d", d)), time.Now().Format("15:04:05"))
-			if runExample(d) == nil {
-				fmt.Println(cyan("── input ──"))
-				_ = runSolution(d, false, 0, false)
-			}
-			if t := elapsed(d); t != "" {
-				fmt.Println(dim("elapsed " + t))
-			}
+			cancel()
+			<-done
+			var ctx context.Context
+			ctx, cancel = context.WithCancel(context.Background())
+			done = make(chan struct{})
+			go func() {
+				defer close(done)
+				watchRun(ctx, d)
+			}()
 		}
 		time.Sleep(300 * time.Millisecond)
+	}
+}
+
+func watchRun(ctx context.Context, d int) {
+	fmt.Print("\033[H\033[2J")
+	fmt.Printf("%s  %s\n", cyan(fmt.Sprintf("day %d", d)), time.Now().Format("15:04:05"))
+	if err := runExample(ctx, d); err != nil {
+		if ctx.Err() == nil {
+			fmt.Println(red(err.Error()))
+		}
+		return
+	}
+	fmt.Println(cyan("── input ──"))
+	start := time.Now()
+	if err := runSolution(ctx, d, false, 0, false); err != nil || ctx.Err() != nil {
+		return
+	}
+	fmt.Println(dim(fmt.Sprintf("input ran in %s", time.Since(start).Round(time.Millisecond))))
+	if t := elapsed(d); t != "" {
+		fmt.Println(dim("day elapsed " + t))
 	}
 }
 
@@ -342,7 +391,7 @@ func cmdWatch(d int) error {
 
 func cmdSubmit(d, part int, answer string) error {
 	if answer == "" {
-		if err := runSolution(d, false, part, true); err != nil {
+		if err := runSolution(context.Background(), d, false, part, true); err != nil {
 			return err
 		}
 		m := regexp.MustCompile(fmt.Sprintf(`(?m)^part%d: (.*)$`, part)).FindStringSubmatch(lastOut)
