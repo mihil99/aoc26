@@ -284,6 +284,11 @@ func runOn(d int, input string, part int, capture bool) error {
 		args = append(args, "-p", strconv.Itoa(part))
 	}
 	args = append(args, dayFile(d, input))
+	if b, err := os.ReadFile(dayFile(d, input)); err == nil {
+		fmt.Fprintln(os.Stderr, dim(fmt.Sprintf("%s, %d lines", input, strings.Count(strings.TrimRight(string(b), "\n"), "\n")+1)))
+	} else {
+		return fmt.Errorf("%s missing", dayFile(d, input))
+	}
 	c := exec.Command("go", args...)
 	c.Stderr = os.Stderr
 	if capture {
